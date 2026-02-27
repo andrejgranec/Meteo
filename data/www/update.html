@@ -1,0 +1,67 @@
+<!doctype html>
+<html>
+<head>
+<meta name=viewport content="width=device-width, initial-scale=1">
+<title>Update</title>
+<style>body{font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;max-width:800px;margin:20px auto;padding:0 12px}.card{padding:16px;border:1px solid #ddd;border-radius:12px;box-shadow:0 2px 8px rgba(0,0,0,.06);margin-bottom:16px}button{padding:10px 14px;border:0;border-radius:10px;background:#007aff;color:#fff;font-weight:600;cursor:pointer}</style>
+</head>
+<body>
+<h1>Firmware Update</h1>
+<div class=card>
+  <div>Actual version: <strong id="fw_version">%FW_VERSION%</strong></div>
+  <div>Actual fs version: <strong id="fs_version">%FS_VERSION%</strong></div>
+  <div>Available: <strong id="avail">%UPDATE_AVAILABLE%</strong></div>
+  <div>Version: <strong id="ver">%UPDATE_VERSION%</strong></div>
+  <div>Firmware URL: <a href="" target="_blank" id="fw_url">%FW_URL%</a></div>
+  <div>SPIFFS URL: <a href="" target="_blank" id="fs_url">%FS_URL%</a></div>
+  <br>
+  <button id="check">Check</button>
+  <button id="start">Start Update</button>
+  <pre id="log" style="height:200px;overflow:auto;border:1px solid #eee;padding:8px;background:#fafafa"></pre>
+</div>
+<script>
+async function log(msg){ 
+    const p=document.getElementById('log'); 
+    p.textContent+=msg+"\n"; 
+    p.scrollTop = p.scrollHeight; 
+}
+
+async function check(){ 
+    try{ 
+
+        const r=await fetch('/api/update/check',{method:'POST'}); 
+        const j=await r.json(); 
+
+        try{
+        document.getElementById('fw_version').textContent = j.fw_version;
+        document.getElementById('fs_version').textContent = j.fs_version;
+        document.getElementById('avail').textContent = j.available;
+        document.getElementById('ver').textContent = j.version;
+        document.getElementById('fw_url').textContent = j.fw_url;
+        document.getElementById('fw_url').href = j.fw_url;
+        document.getElementById('fs_url').textContent = j.fs_url;
+        document.getElementById('fs_url').href = j.fs_url;
+        }catch(e){
+            await log('Check failed 2: '+e);    
+        }
+        await log('Check: '+JSON.stringify(j)); 
+    }catch(e){ 
+        await log('Check failed x: '+e); 
+    } 
+}
+
+async function start(){ 
+    try{ 
+        const r=await fetch('/api/update/start',{method:'POST'}); 
+        const j=await r.json(); 
+        await log('Start: '+JSON.stringify(j)); 
+    }catch(e){ 
+        await log('Start failed'); 
+    } 
+}
+
+document.getElementById('check').addEventListener('click', check);
+document.getElementById('start').addEventListener('click', start);
+</script>
+</body>
+</html>

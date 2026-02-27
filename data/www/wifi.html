@@ -1,0 +1,115 @@
+<!doctype html>
+<html>
+<head>
+<meta name=viewport content="width=device-width, initial-scale=1">
+<title>WiFi & Config</title>
+<style>
+body{font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;max-width:800px;margin:20px auto;padding:0 12px}
+.card{padding:16px;border:1px solid #ddd;border-radius:12px;box-shadow:0 2px 8px rgba(0,0,0,.06);margin-bottom:16px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+label{font-weight:600} input,select{width:100%;padding:8px;border:1px solid #ccc;border-radius:8px}
+button{padding:10px 14px;border:0;border-radius:10px;background:#007aff;color:#fff;font-weight:600;cursor:pointer}
+small{color:#666}
+</style>
+</head>
+<body>
+<h1>Settings</h1>
+<h2 style="margin-top:6px;font-weight:600">Wi‑Fi & Konfigurácia</h2>
+<form method="POST" action="/api/config/save">
+<div class=card>
+<h3>Wi‑Fi</h3>
+<div class=grid>
+<div><label>SSID</label><input name="wifi_ssid" value="%wifi_ssid%"></div>
+<div><label>Heslo</label><input name="wifi_pass" value="%wifi_pass%" type="password"></div>
+</div>
+</div>
+<div class=card>
+<h3>IP adresa</h3>
+<div><label><input type=checkbox name="ip_static" %ip_static_checked%> Použiť statickú IP</label></div>
+<div class=grid>
+<div><label>IP</label><input name="ip" value="%ip%"></div>
+<div><label>Maska</label><input name="sub" value="%sub%"></div>
+<div><label>Brána</label><input name="gw" value="%gw%"></div>
+<div><label>DNS</label><input name="dns" value="%dns%"></div>
+</div>
+<small>Ak je zaškrtnuté, zariadenie sa pokúsi nastaviť statickú IP po reštarte.</small>
+</div>
+<div class=card>
+<h3>MQTT</h3>
+<div class=grid>
+<div><label>Host</label><input name="mqtt_host" value="%mqtt_host%"></div>
+<div><label>Port</label><input name="mqtt_port" value="%mqtt_port%" type="number"></div>
+<div><label>Užívateľ</label><input name="mqtt_user" value="%mqtt_user%"></div>
+<div><label>Heslo</label><input name="mqtt_pass" value="%mqtt_pass%" type="password"></div>
+</div>
+</div>
+<div class=card>
+<h3>Hardware</h3>
+<div class=grid>
+  <div>
+    <label>Senzor</label>
+    <select name="sensor_type">
+      <option value="0" %sel_bmp%>BMP280</option>
+      <option value="1" %sel_bme%>BME680</option>
+      <option value="2" %sel_dht%>DHT11</option>
+      <option value="3" %sel_bme280%>BME280</option>
+    </select>
+  </div>
+  <div>
+    <label>I2C adresa (BMP)</label>
+    <input name="bmp_addr" value="%bmp_addr%">
+  </div>
+  <div>
+    <label>I2C adresa (BME680/BME280)</label>
+    <input name="bme_addr" value="%bme_addr%">
+  </div>
+  <div>
+    <input type="hidden" name="has_display" value="0">
+    <label><input type=checkbox name="has_display" %has_display_checked%> OLED display pripojený</label>
+  </div>
+</div>
+<small>Vyber iba jeden typ senzora. Adresy dávaj v tvare 0x76 / 0x77.</small>
+</div>
+<div class=card>
+<h3>I2C scan</h3>
+<button type="button" onclick="runI2cScan()">Spustiť scan</button>
+<p><small>Zobrazí zariadenia na zbernici (SDA=GPIO21, SCL=GPIO22).</small></p>
+<div id="i2c_result">Načítavam...</div>
+</div>
+<div class=card>
+<h3>Identita</h3>
+<div class=grid>
+<div><label>meteo_id</label><input name="meteo_id" value="%meteo_id%"></div>
+<div><label>suggested_area</label><input name="suggested_area" value="%suggested_area%"></div>
+</div>
+</div>
+<div class=card>
+<h3>Updates</h3>
+<div>
+  <input type="hidden" name="auto_update" value="0">
+  <label><input type=checkbox name="auto_update" %auto_update_checked%> Auto update from Home Assistant (download & install when announced)</label></div>
+</div>
+<button type=submit>Uložiť & Reštart</button>
+</form>
+<p><small>Po uložení sa zariadenie reštartuje a skúsi sa pripojiť podľa novej konfigurácie.</small></p>
+<script>
+async function runI2cScan() {
+  const out = document.getElementById('i2c_result');
+  out.textContent = 'Skenujem...';
+  try {
+    const res = await fetch('/api/i2cscan', { cache: 'no-store' });
+    const data = await res.json();
+    if (!data.devices || data.devices.length === 0) {
+      out.textContent = 'Nenašlo sa žiadne I2C zariadenie.';
+      return;
+    }
+    const lines = data.devices.map(d => `${d.addr} - ${d.type}`);
+    out.innerHTML = `<b>Nájdené (${data.count}):</b><br>` + lines.join('<br>');
+  } catch (e) {
+    out.textContent = 'Chyba pri I2C scane.';
+  }
+}
+runI2cScan();
+</script>
+</body>
+</html>

@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Debug PGN Log</title>
+  <meta charset="UTF-8">
+  <style>
+    body { font-family: sans-serif; }
+    table { border-collapse: collapse; width: 100%; }
+    th, td { border: 1px solid #ccc; padding: 8px; text-align: left; }
+  </style>
+</head>
+<body>
+  <h2>PGN Debug Log</h2>
+  <table id="logTable">
+    <thead>
+      <tr><th>Čas</th><th>PGN</th><th>Popis</th></tr>
+    </thead>
+    <tbody></tbody>
+  </table>
+
+  <script>
+    function loadLog() {
+      fetch('/debug')
+        .then(response => response.json())
+        .then(data => {
+          const table = document.querySelector('#logTable tbody');
+          table.innerHTML = ''; // vymaže staré riadky
+          data.forEach(entry => {
+            const row = document.createElement('tr');
+            row.innerHTML = `<td>${entry.time}</td><td>${entry.PGN}</td><td>${entry.desc}</td>`;
+            table.appendChild(row);
+          });
+        })
+        .catch(err => console.error('Chyba pri načítaní logu:', err));
+    }
+
+    setInterval(loadLog, 2000); // obnovuj každé 2 sekundy
+    loadLog(); // prvé načítanie hneď
+  </script>
+</body>
+</html>

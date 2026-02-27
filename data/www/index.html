@@ -1,0 +1,223 @@
+<!doctype html>
+<html>
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ESP32 Meteo</title>
+  <style>
+    body{font-family:system-ui,-apple-system,Segoe UI,Roboto,Arial,sans-serif;max-width:600px;margin:20px auto;padding:0 12px}
+    .card{padding:16px;border:1px solid #ddd;border-radius:12px;box-shadow:0 2px 8px rgba(0,0,0,.06)}
+    .grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+    h1{font-size:20px}
+    .val{font-size:40px;margin:8px 0}
+    small{color:#666}
+    input[type=number],select{width:100%;padding:8px;border:1px solid #ccc;border-radius:8px}
+    button{padding:10px 14px;border:0;border-radius:10px;background:#007aff;color:#fff;font-weight:600;cursor:pointer}
+
+    .header{display:flex;align-items:center;justify-content:space-between;gap:12px;position:relative}
+    #hamburger{background:none;border:0;padding:6px;border-radius:6px;cursor:pointer;display:flex;align-items:center;justify-content:center;z-index:1100}
+    #hamburger:focus{outline:2px solid #007aff}
+    .bars{display:inline-block}
+    .bars span{display:block;width:18px;height:2px;background:#111;margin:3px 0;border-radius:2px;transition:transform .18s ease,opacity .18s ease}
+    #hamburger.open .bars span:nth-child(1){transform:translateY(5px) rotate(45deg)}
+    #hamburger.open .bars span:nth-child(2){opacity:0}
+    #hamburger.open .bars span:nth-child(3){transform:translateY(-5px) rotate(-45deg)}
+    .menu{position:absolute;top:44px;left:8px;background:#fff;border:1px solid #ddd;border-radius:8px;padding:8px;box-shadow:0 6px 18px rgba(0,0,0,0.08);z-index:1000}
+    .menu ul{margin:0;padding:0;list-style:none}
+    .menu li{padding:6px 12px}
+    .menu a{color:inherit;text-decoration:none;display:block}
+
+    .range-buttons{display:flex;gap:8px;flex-wrap:wrap}
+    .range-buttons button{padding:6px 10px;background:#e8f0ff;color:#11418a}
+    .range-buttons button.active{background:#007aff;color:#fff}
+    #historyWrap{height:220px}
+  </style>
+</head>
+<body>
+<div class="header">
+  %UPDATE_ALERT%
+  <button id="hamburger" aria-label="Menu" aria-expanded="false"><span class="bars" aria-hidden="true"><span></span><span></span><span></span></span></button>
+  <h1 style="margin:0">Meteo/<span id="id">%METEO_ID%</span></h1>
+  <div style="width:24px"></div>
+  <nav id="menu" class="menu" hidden>
+    <ul>
+      <li><a href="/wifi">Settings</a></li>
+      <li><a href="/update">Update</a></li>
+      <li><a href="#" id="refreshBtn">Refresh</a></li>
+    </ul>
+  </nav>
+</div>
+
+<div class="card">
+  <div class="grid">
+    <div><div>Temperature</div><div id="t" class="val">--.- °C</div></div>
+    <div><div>Humidity</div><div id="h" class="val">-- %</div></div>
+    <div><div>Pressure</div><div id="p" class="val">-- hPa</div></div>
+    <div><div>Gas</div><div id="g" class="val">-- Ω</div></div>
+    <div><div>IAQ</div><div id="iaq" class="val">--</div></div>
+    <div><div>eCO2</div><div id="eco2" class="val">-- ppm</div></div>
+    <div><div>bVOC</div><div id="bvoc" class="val">-- ppm</div></div>
+    <div><div>IAQ Acc</div><div id="acc" class="val">--</div></div>
+  </div>
+  <div><small id="time">—</small></div>
+</div>
+
+<br>
+
+<div class="card">
+  <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+    <div><strong>History</strong></div>
+    <div class="range-buttons">
+      <button type="button" data-range="300">5m</button>
+      <button type="button" data-range="3600" class="active">1h</button>
+      <button type="button" data-range="10800">3h</button>
+      <button type="button" data-range="21600">6h</button>
+      <button type="button" data-range="86400">24h</button>
+    </div>
+  </div>
+  <div id="historyWrap">
+    <canvas id="historyChart"></canvas>
+  </div>
+  <small id="historyInfo">Loading history…</small>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<script>
+let historyPeriod = 3600;
+let historyChart = null;
+
+function setBox(id, value, fmt, unit){
+  const el = document.getElementById(id);
+  if (!el) return;
+  const box = el.parentElement;
+  if (value === null || value === undefined) {
+    box.style.display = 'none';
+  } else {
+    box.style.display = '';
+    const v = (typeof value === 'number' && value.toFixed) ? value.toFixed(fmt) : value;
+    el.textContent = unit ? (v + ' ' + unit) : v;
+  }
+}
+
+async function refresh(){
+  try{
+    const r = await fetch('/api/state');
+    const j = await r.json();
+
+    document.getElementById('id').textContent = '%METEO_ID%';
+    document.getElementById('t').textContent = (j.temperature?.toFixed ? j.temperature.toFixed(1) : '--.-') + ' °C';
+    document.getElementById('h').textContent = (j.humidity?.toFixed ? j.humidity.toFixed(0) : '--') + ' %';
+    document.getElementById('p').textContent = (j.pressure?.toFixed ? j.pressure.toFixed(2) : '--') + ' hPa';
+
+    setBox('iaq',  j.iaq, 0, '');
+    setBox('eco2', j.eco2, 0, 'ppm');
+    setBox('bvoc', j.bvoc, 2, 'ppm');
+    setBox('acc',  j.iaq_acc, 0, '');
+    setBox('g',    j.gas, 0, 'Ω');
+
+    const accTxt = ['unreliable','low','medium','high'];
+    if (j.iaq_acc !== null && j.iaq_acc !== undefined) {
+      document.getElementById('acc').textContent = j.iaq_acc + ' (' + (accTxt[j.iaq_acc] || '') + ')';
+    }
+
+    document.getElementById('time').textContent = 'Updated ' + new Date().toLocaleTimeString();
+  }catch(e){}
+}
+
+function formatTime(ts){
+  return new Date(ts * 1000).toLocaleTimeString('sk-SK', { timeZone: 'UTC' });
+}
+
+function renderHistoryChart(samples){
+  const canvas = document.getElementById('historyChart');
+  if (!canvas || typeof Chart === 'undefined') return;
+
+  const labels = samples.map(s => formatTime(s.ts));
+  const pressure = samples.map(s => s.pressure);
+  const temperature = samples.map(s => s.temperature);
+
+  if (historyChart) historyChart.destroy();
+
+  historyChart = new Chart(canvas.getContext('2d'), {
+    type: 'line',
+    data: {
+      labels,
+      datasets: [
+        {
+          label: 'Pressure (hPa)',
+          data: pressure,
+          borderColor: '#f5b301',
+          backgroundColor: 'transparent',
+          yAxisID: 'yPressure',
+          tension: 0.2,
+          pointRadius: 0
+        },
+        {
+          label: 'Temp (°C)',
+          data: temperature,
+          borderColor: '#3b82f6',
+          backgroundColor: 'transparent',
+          yAxisID: 'yTemp',
+          tension: 0.2,
+          pointRadius: 0
+        }
+      ]
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: { legend: { display: true } },
+      scales: {
+        x: { ticks: { maxTicksLimit: 8 } },
+        yPressure: { type: 'linear', position: 'left' },
+        yTemp: { type: 'linear', position: 'right', grid: { drawOnChartArea: false } }
+      }
+    }
+  });
+}
+
+async function loadHistory(period){
+  historyPeriod = period || historyPeriod;
+  try{
+    const r = await fetch('/api/history?period=' + encodeURIComponent(historyPeriod));
+    const j = await r.json();
+    const samples = Array.isArray(j.samples) ? j.samples : [];
+    renderHistoryChart(samples);
+    const info = document.getElementById('historyInfo');
+    if (info) info.textContent = 'Samples: ' + (j.count ?? samples.length) + ' | Range: ' + historyPeriod + 's';
+  }catch(e){
+    const info = document.getElementById('historyInfo');
+    if (info) info.textContent = 'History load failed';
+  }
+}
+
+function setRangeButtons(){
+  document.querySelectorAll('[data-range]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('[data-range]').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      const range = Number(btn.getAttribute('data-range'));
+      loadHistory(range);
+    });
+  });
+}
+
+refresh();
+setInterval(refresh, 5000);
+setRangeButtons();
+loadHistory(historyPeriod);
+setInterval(() => loadHistory(historyPeriod), 15000);
+
+document.addEventListener('DOMContentLoaded', function(){
+  const hb = document.getElementById('hamburger');
+  const menu = document.getElementById('menu');
+  if (!hb || !menu) return;
+  function closeMenu(){ menu.setAttribute('hidden',''); hb.setAttribute('aria-expanded','false'); }
+  function openMenu(){ menu.removeAttribute('hidden'); hb.setAttribute('aria-expanded','true'); }
+  hb.addEventListener('click', function(e){ e.stopPropagation(); if(menu.hasAttribute('hidden')) openMenu(); else closeMenu(); });
+  document.addEventListener('click', function(e){ if(!menu.contains(e.target) && e.target !== hb) closeMenu(); });
+  const refreshBtn = document.getElementById('refreshBtn');
+  if (refreshBtn) refreshBtn.addEventListener('click', function(e){ e.preventDefault(); try{ refresh(); loadHistory(historyPeriod); }catch(ex){} closeMenu(); });
+});
+</script>
+</body>
+</html>
