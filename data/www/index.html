@@ -84,6 +84,35 @@
 <script>
 let historyPeriod = 3600;
 let historyChart = null;
+const SERIES_VIS_KEY = 'meteo_history_series_visibility_v1';
+
+function loadSeriesVisibility(){
+  try{
+    const raw = localStorage.getItem(SERIES_VIS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return (parsed && typeof parsed === 'object') ? parsed : {};
+  }catch(e){
+    return {};
+  }
+}
+
+function saveSeriesVisibility(chart){
+  if (!chart || !chart.data || !Array.isArray(chart.data.datasets)) return;
+  const state = {};
+  chart.data.datasets.forEach((ds, idx) => {
+    const key = ds && ds.seriesKey ? ds.seriesKey : ('dataset_' + idx);
+    const visible = chart.isDatasetVisible(idx);
+    state[key] = !!visible;
+  });
+  try { localStorage.setItem(SERIES_VIS_KEY, JSON.stringify(state)); } catch(e){}
+}
+
+function datasetHiddenFromStorage(seriesKey){
+  const state = loadSeriesVisibility();
+  if (!(seriesKey in state)) return false;
+  return !state[seriesKey];
+}
 
 function setBox(id, value, fmt, unit){
   const el = document.getElementById(id);
@@ -134,6 +163,7 @@ function renderHistoryChart(samples){
   const labels = samples.map(s => formatTime(s.ts));
   const pressure = samples.map(s => s.pressure);
   const temperature = samples.map(s => s.temperature);
+  const humidity = samples.map(s => (s.humidity === null || s.humidity === undefined) ? null : s.humidity);
 
   if (historyChart) historyChart.destroy();
 
@@ -144,32 +174,58 @@ function renderHistoryChart(samples){
       datasets: [
         {
           label: 'Pressure (hPa)',
+          seriesKey: 'pressure',
           data: pressure,
           borderColor: '#f5b301',
           backgroundColor: 'transparent',
           yAxisID: 'yPressure',
           tension: 0.2,
-          pointRadius: 0
+          pointRadius: 0,
+          hidden: datasetHiddenFromStorage('pressure')
         },
         {
           label: 'Temp (°C)',
+          seriesKey: 'temperature',
           data: temperature,
           borderColor: '#3b82f6',
           backgroundColor: 'transparent',
           yAxisID: 'yTemp',
           tension: 0.2,
-          pointRadius: 0
+          pointRadius: 0,
+          hidden: datasetHiddenFromStorage('temperature')
+        },
+        {
+          label: 'Humidity (%)',
+          seriesKey: 'humidity',
+          data: humidity,
+          borderColor: '#16a34a',
+          backgroundColor: 'transparent',
+          yAxisID: 'yHum',
+          tension: 0.2,
+          pointRadius: 0,
+          spanGaps: true,
+          hidden: datasetHiddenFromStorage('humidity')
         }
       ]
     },
     options: {
       responsive: true,
       maintainAspectRatio: false,
-      plugins: { legend: { display: true } },
+      plugins: {
+        legend: {
+          display: true,
+          onClick: (evt, item, legend) => {
+            const defaultHandler = Chart.defaults.plugins.legend.onClick;
+            defaultHandler(evt, item, legend);
+            saveSeriesVisibility(legend.chart);
+          }
+        }
+      },
       scales: {
         x: { ticks: { maxTicksLimit: 8 } },
         yPressure: { type: 'linear', position: 'left' },
-        yTemp: { type: 'linear', position: 'right', grid: { drawOnChartArea: false } }
+        yTemp: { type: 'linear', position: 'right', grid: { drawOnChartArea: false } },
+        yHum: { type: 'linear', position: 'right', offset: true, min: 0, max: 100, grid: { drawOnChartArea: false } }
       }
     }
   });

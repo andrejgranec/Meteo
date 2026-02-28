@@ -14,7 +14,6 @@
 //#include <Adafruit_BME680.h>
 #include <bsec.h>
 #include <Preferences.h>
-#include <EEPROM.h>
 #include <SPIFFS.h>
 #include <HTTPClient.h>
 #include <Update.h>
@@ -156,6 +155,7 @@ struct Config {
   String dns;
 
 
+  bool mqtt_enabled = false;
   String mqtt_host = "192.168.1.216";
   uint32_t mqtt_port = 1883;
   // String mqtt_user = "mqtt";
@@ -195,6 +195,7 @@ float currentPres = NAN;
 
 unsigned long lastReadMs = 0;
 unsigned long lastPublishMs = 0;
+unsigned long lastClockRefreshMs = 0;
 
 unsigned long lastBsecRunMs = 0;
 const unsigned long bsecRunIntervalMs = 200; // 100..500 ms je OK
@@ -232,6 +233,7 @@ void handleButton();
 void logWithTime(const String &msg);
 void scanAt24c256();
 void handleApiHistory(AsyncWebServerRequest *request);
+const char* graphPeriodLabel(uint32_t seconds);
 
 // ================== HELPERS ==================
 String chipIdHex() {
@@ -292,6 +294,17 @@ void scanAt24c256() {
   }
 }
 
+const char* graphPeriodLabel(uint32_t seconds) {
+  switch (seconds) {
+    case 300: return "5m";
+    case 3600: return "1h";
+    case 10800: return "3h";
+    case 21600: return "6h";
+    case 86400: return "24h";
+    default: return "?";
+  }
+}
+
 String normalizeVersion(String v) {
   v.trim();
   if (v.startsWith("v") || v.startsWith("V")) v = v.substring(1);
@@ -325,6 +338,7 @@ void saveConfig() {
   prefs.putString("dns", cfg.dns);
 
 
+  prefs.putUChar("mqtt_en", cfg.mqtt_enabled ? 1 : 0);
   prefs.putString("mqtt_host", cfg.mqtt_host);
   prefs.putUInt("mqtt_port", cfg.mqtt_port);
   prefs.putString("mqtt_user", cfg.mqtt_user);
@@ -367,6 +381,8 @@ void loadConfig() {
   Serial.println(cfg.dns);
 
 
+  cfg.mqtt_enabled = prefs.getUChar("mqtt_en", cfg.mqtt_enabled ? 1 : 0);
+  Serial.printf("mqtt_enabled=%d\n", cfg.mqtt_enabled ? 1 : 0);
   cfg.mqtt_host = prefs.getString("mqtt_host", cfg.mqtt_host);
   Serial.println(cfg.mqtt_host);
   cfg.mqtt_port = prefs.getUInt("mqtt_port", cfg.mqtt_port);
@@ -473,6 +489,16 @@ void drawDisplay() {
   tft.print(":");
   if (now.min < 10) tft.print("0");
   tft.print(now.min);
+  tft.print(":");
+  if (now.sec < 10) tft.print("0");
+  tft.print(now.sec);
+
+  tft.setTextSize(1);
+  tft.setTextColor(WHITE);
+  tft.setCursor(240, 5);
+  tft.print("Graf:");
+  tft.setCursor(270, 5);
+  tft.print(graphPeriodLabel(display_period));
 
   tft.setTextSize(3);
   tft.setTextColor(YELLOW);
@@ -871,6 +897,14 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
 }
 
 bool ensureMqtt() {
+  if (!cfg.mqtt_enabled) {
+    if (mqtt.connected()) {
+      mqtt.disconnect();
+      Serial.println("[MQTT] Disabled in config -> disconnected");
+    }
+    return false;
+  }
+
   if (mqtt.connected()) return true;
   mqtt.setServer(cfg.mqtt_host.c_str(), cfg.mqtt_port);
   mqtt.setCallback(mqttCallback);
@@ -956,6 +990,7 @@ small{color:#666}
 </div>
 <div class=card>
 <h3>MQTT</h3>
+<div><label><input type=checkbox name="mqtt_enabled" %mqtt_enabled_checked%> Povoliť MQTT komunikáciu</label></div>
 <div class=grid>
 <div><label>Host</label><input name="mqtt_host" value="%mqtt_host%"></div>
 <div><label>Port</label><input name="mqtt_port" value="%mqtt_port%" type="number"></div>
@@ -1015,6 +1050,7 @@ h.replace("%mqtt_host%", cfg.mqtt_host);
 h.replace("%mqtt_port%", String((uint32_t)cfg.mqtt_port));
 h.replace("%mqtt_user%", cfg.mqtt_user);
 h.replace("%mqtt_pass%", cfg.mqtt_pass);
+h.replace("%mqtt_enabled_checked%", cfg.mqtt_enabled ? "checked" : "");
 h.replace("%meteo_id%", cfg.meteo_id);
 h.replace("%suggested_area%", cfg.suggested_area);
 h.replace("%ip_static_checked%", cfg.ip_static ? "checked" : "");
@@ -1096,6 +1132,7 @@ void handleConfigSave(AsyncWebServerRequest *request) {
   cfg.mqtt_port = (uint32_t)getPost("mqtt_port", String(cfg.mqtt_port)).toInt();
   cfg.mqtt_user = getPost("mqtt_user", cfg.mqtt_user);
   cfg.mqtt_pass = getPost("mqtt_pass", cfg.mqtt_pass);
+  cfg.mqtt_enabled = request->hasParam("mqtt_enabled", true);
 
   cfg.meteo_id = getPost("meteo_id", cfg.meteo_id);
   cfg.suggested_area = getPost("suggested_area", cfg.suggested_area);
@@ -1199,6 +1236,7 @@ request->send(200, "text/html; charset=utf-8", html);
 
 void handleApiState(AsyncWebServerRequest *request) {
   String json = "{";
+  bool bsecAvailable = (cfg.sensor_type == 1 && bmeOk);
   
   json += "\"sensor\":\"" + sensorName + "\",";
   json += "\"has_display\":"; json += (cfg.has_display ? "true" : "false"); json += ",";
@@ -1209,10 +1247,10 @@ void handleApiState(AsyncWebServerRequest *request) {
   json += "\"gas\":";         json += (isnan(currentGas) ?"null":String(currentGas,0));  json += ",";
 
   // --- BSEC ---
-  json += "\"iaq\":";     json += (isnan(bsecIaq) ?"null":String(bsecIaq,0)); json += ",";
-  json += "\"eco2\":";    json += (isnan(bsecEco2)?"null":String(bsecEco2,0)); json += ",";
-  json += "\"bvoc\":";    json += (isnan(bsecBvoc)?"null":String(bsecBvoc,2)); json += ",";
-  json += "\"iaq_acc\":"; json += String(bsecAcc);
+  json += "\"iaq\":";     json += (bsecAvailable && !isnan(bsecIaq) ? String(bsecIaq,0) : "null"); json += ",";
+  json += "\"eco2\":";    json += (bsecAvailable && !isnan(bsecEco2) ? String(bsecEco2,0) : "null"); json += ",";
+  json += "\"bvoc\":";    json += (bsecAvailable && !isnan(bsecBvoc) ? String(bsecBvoc,2) : "null"); json += ",";
+  json += "\"iaq_acc\":"; json += (bsecAvailable ? String(bsecAcc) : "null");
   
   json += "}";
 
@@ -1226,29 +1264,117 @@ void handleApiHistory(AsyncWebServerRequest *request) {
     if (parsed > 0) periodSec = (uint32_t)parsed;
   }
 
-  if (periodSec > 604800UL) periodSec = 604800UL;
+  if (periodSec > 86400UL) periodSec = 86400UL;
 
   uint32_t nowTs = getCurrentTime();
   uint32_t startTs = (nowTs > periodSec) ? (nowTs - periodSec) : 0;
+  const uint32_t baseSamplingSec = max(1UL, readIntervalMs / 1000UL);
+
+  auto targetIntervalForAge = [](uint32_t ageSec) -> uint32_t {
+    if (ageSec <= 3600UL) return 5UL;
+    if (ageSec <= 3UL * 3600UL) return 30UL;
+    if (ageSec <= 6UL * 3600UL) return 60UL;
+    if (ageSec <= 12UL * 3600UL) return 300UL;
+    return 600UL;
+  };
 
   String json = "{\"period\":" + String(periodSec) + ",\"samples\":[";
   bool first = true;
-  int inRangeCount = 0;
+  int outCount = 0;
+
+  auto appendSample = [&](uint32_t ts, float pressure, float temperature, float humidity) {
+    if (!first) json += ",";
+    first = false;
+    outCount++;
+
+    json += "{\"ts\":" + String(ts) + ",\"pressure\":";
+    if (isnan(pressure)) json += "null";
+    else json += String(pressure, 2);
+
+    json += ",\"temperature\":";
+    if (isnan(temperature)) json += "null";
+    else json += String(temperature, 2);
+
+    json += ",\"humidity\":";
+    if (isnan(humidity) || humidity < 0.0f || humidity > 100.0f) json += "null";
+    else json += String(humidity, 1);
+
+    json += "}";
+  };
+
+  bool bucketActive = false;
+  uint32_t bucketStart = 0;
+  uint32_t bucketInterval = 0;
+  float sumPressure = 0.0f;
+  float sumTemperature = 0.0f;
+  float sumHumidity = 0.0f;
+  uint16_t countPressure = 0;
+  uint16_t countTemperature = 0;
+  uint16_t countHumidity = 0;
+
+  auto flushBucket = [&]() {
+    if (!bucketActive) return;
+
+    float avgPressure = countPressure ? (sumPressure / (float)countPressure) : NAN;
+    float avgTemperature = countTemperature ? (sumTemperature / (float)countTemperature) : NAN;
+    float avgHumidity = countHumidity ? (sumHumidity / (float)countHumidity) : NAN;
+    uint32_t bucketTs = bucketStart + (bucketInterval / 2UL);
+    if (bucketTs < startTs) bucketTs = startTs;
+    if (bucketTs > nowTs) bucketTs = nowTs;
+
+    appendSample(bucketTs, avgPressure, avgTemperature, avgHumidity);
+    bucketActive = false;
+    sumPressure = 0.0f;
+    sumTemperature = 0.0f;
+    sumHumidity = 0.0f;
+    countPressure = 0;
+    countTemperature = 0;
+    countHumidity = 0;
+  };
 
   int sampleCount = sampleBuffer.getCount();
   for (int i = 0; i < sampleCount; i++) {
     PressureSample s;
     if (!sampleBuffer.getSample(i, s)) continue;
     if (s.timestamp < startTs || s.timestamp > nowTs) continue;
+    uint32_t ageSec = nowTs - s.timestamp;
+    if (ageSec > 86400UL) continue;
 
-    if (!first) json += ",";
-    first = false;
-    inRangeCount++;
+    uint32_t targetInterval = targetIntervalForAge(ageSec);
+    bool aggregateThis = baseSamplingSec <= targetInterval;
 
-    json += "{\"ts\":" + String(s.timestamp) + ",\"pressure\":" + String(s.pressure, 2) + ",\"temperature\":" + String(s.temperature, 2) + "}";
+    if (!aggregateThis) {
+      flushBucket();
+      appendSample(s.timestamp, s.pressure, s.temperature, s.humidity);
+      continue;
+    }
+
+    uint32_t currentBucketStart = (s.timestamp / targetInterval) * targetInterval;
+
+    if (!bucketActive || currentBucketStart != bucketStart || targetInterval != bucketInterval) {
+      flushBucket();
+      bucketActive = true;
+      bucketStart = currentBucketStart;
+      bucketInterval = targetInterval;
+    }
+
+    if (!isnan(s.pressure)) {
+      sumPressure += s.pressure;
+      countPressure++;
+    }
+    if (!isnan(s.temperature)) {
+      sumTemperature += s.temperature;
+      countTemperature++;
+    }
+    if (!isnan(s.humidity) && s.humidity >= 0.0f && s.humidity <= 100.0f) {
+      sumHumidity += s.humidity;
+      countHumidity++;
+    }
   }
 
-  json += "],\"count\":" + String(inRangeCount) + "}";
+  flushBucket();
+
+  json += "],\"count\":" + String(outCount) + "}";
 
   request->send(200, "application/json; charset=utf-8", json);
 }
@@ -1860,6 +1986,8 @@ void handleEncoder() {
       case 4: display_period = 86400; break;
     }
     display_update = true;
+    logWithTime(String("[ENC] graph interval -> ") + graphPeriodLabel(display_period));
+    drawDisplay();
     return;
   }
 
@@ -1894,9 +2022,6 @@ void setup() {
   Serial.begin(115200);
   delay(100);
   logWithTime("Starting");
-
-  EEPROM.begin(4096);
-  sampleBuffer.loadFromEEPROM();
   
   if (!SPIFFS.begin(true)) {
     logWithTime("SPIFFS mount failed");
@@ -1910,6 +2035,9 @@ void setup() {
 
   // I2C + encoder
   Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN);
+  bool extStorageReady = sampleBuffer.begin(Wire, 0x50);
+  sampleBuffer.loadFromStorage();
+  logWithTime(String("[STORAGE] AT24C256 ") + (extStorageReady ? "ready" : "not found, RAM-only buffer"));
   pinMode(encoderA, INPUT_PULLUP);
   pinMode(encoderB, INPUT_PULLUP);
   pinMode(encoderBtn, INPUT_PULLUP);
@@ -1982,7 +2110,7 @@ void setup() {
   startHttpServerIfNeeded();
   logWithTime("HTTP server started");
 
-  if (WiFi.getMode() == WIFI_STA) ensureMqtt();
+  if (WiFi.getMode() == WIFI_STA && cfg.mqtt_enabled) ensureMqtt();
 
   bootMs = millis();
 
@@ -1998,10 +2126,18 @@ void loop() {
   handleButton();
    
   unsigned long now = millis();
- if (WiFi.getMode() == WIFI_STA) {
+ if (cfg.mqtt_enabled && WiFi.getMode() == WIFI_STA) {
     ensureMqtt();
     mqtt.loop();
+  } else if (mqtt.connected()) {
+    mqtt.disconnect();
   }
+    if (menuState == MENU_IDLE && now - lastClockRefreshMs >= 1000) {
+      lastClockRefreshMs = now;
+      display_update = true;
+      drawDisplay();
+    }
+
   //server.handleClient();
 
   if (cfg.sensor_type == 1 && bmeOk) {
@@ -2065,7 +2201,7 @@ void loop() {
     if (!isnan(currentPres) && !isnan(currentTemp)) {
       float pressureDelta = (float)pressure_delta_x100 / 100.0f;
       if (isnan(lastStoredPressure) || fabsf(currentPres - lastStoredPressure) >= pressureDelta) {
-        sampleBuffer.addSample(currentPres, currentTemp, getCurrentTime());
+        sampleBuffer.addSample(currentPres, currentTemp, currentHum, getCurrentTime());
         lastStoredPressure = currentPres;
       }
     }
@@ -2075,7 +2211,7 @@ void loop() {
   }
 
 
-  if (now - lastPublishMs >= publishIntervalMs && mqtt.connected()) {
+  if (cfg.mqtt_enabled && now - lastPublishMs >= publishIntervalMs && mqtt.connected()) {
     lastPublishMs = now;
     String payload = "{";
     payload += "\"sensor\":\"" + sensorName + "\",";
