@@ -19,7 +19,16 @@
 #include <Update.h>
 #include <ArduinoJson.h>
 #include <DS1302.h>
+#include <WiFiUdp.h>
 #include "SampleBuffer.h"
+
+#if __has_include(<NMEA2000_esp32.h>) && __has_include(<N2kMessages.h>)
+#include <NMEA2000_esp32.h>
+#include <N2kMessages.h>
+#define HAS_N2K 1
+#else
+#define HAS_N2K 0
+#endif
 
 String FW_VERSION = "1.0.0";
 
@@ -115,6 +124,55 @@ unsigned long lastEncoderLogMs = 0;
 long lastLoggedEncoderPos = 0;
 uint8_t lastEncoderAB = 0;
 int8_t encoderStepAccum = 0;
+
+#if HAS_N2K
+constexpr int N2K_CAN_RX_PIN = 16;
+constexpr int N2K_CAN_TX_PIN = 17;
+tNMEA2000_esp32 NMEA2000((gpio_num_t)N2K_CAN_TX_PIN, (gpio_num_t)N2K_CAN_RX_PIN);
+const unsigned long n2kPublishIntervalMs = 2000;
+unsigned long lastN2kPublishMs = 0;
+bool n2kStarted = false;
+uint8_t n2kSid = 0;
+#endif
+
+constexpr uint16_t MIRROR_UDP_PORT = 1234;
+constexpr uint16_t MIRROR_TCP_PORT = 1235;
+constexpr uint8_t MIRROR_TCP_MAX_CLIENTS = 4;
+WiFiUDP mirrorUdp;
+WiFiServer mirrorTcpServer(MIRROR_TCP_PORT);
+WiFiClient mirrorTcpClients[MIRROR_TCP_MAX_CLIENTS];
+bool mirrorSocketsStarted = false;
+
+#if HAS_N2K
+class MirrorActisenseBufferStream : public Stream {
+public:
+  static const size_t MAX_LEN = 256;
+  uint8_t data[MAX_LEN];
+  size_t len = 0;
+
+  void reset() { len = 0; }
+
+  int available() override { return 0; }
+  int read() override { return -1; }
+  int peek() override { return -1; }
+  void flush() override {}
+
+  size_t write(uint8_t b) override {
+    if (len < MAX_LEN) data[len++] = b;
+    return 1;
+  }
+
+  size_t write(const uint8_t *buffer, size_t size) override {
+    size_t writable = (len < MAX_LEN) ? (MAX_LEN - len) : 0;
+    size_t copyLen = (size < writable) ? size : writable;
+    for (size_t i = 0; i < copyLen; i++) data[len + i] = buffer[i];
+    len += copyLen;
+    return copyLen;
+  }
+};
+
+MirrorActisenseBufferStream mirrorActisenseBuffer;
+#endif
 
 enum MenuState {
   MENU_IDLE,
@@ -234,6 +292,14 @@ void logWithTime(const String &msg);
 void scanAt24c256();
 void handleApiHistory(AsyncWebServerRequest *request);
 const char* graphPeriodLabel(uint32_t seconds);
+void initN2k();
+void handleN2k(unsigned long nowMs);
+void initMirrorSockets();
+void handleMirrorTcp();
+void mirrorTelemetryLine(const String &line);
+#if HAS_N2K
+void mirrorN2kActisense(const tN2kMsg &msg);
+#endif
 
 // ================== HELPERS ==================
 String chipIdHex() {
@@ -303,6 +369,135 @@ const char* graphPeriodLabel(uint32_t seconds) {
     case 86400: return "24h";
     default: return "?";
   }
+}
+
+void initMirrorSockets() {
+  if (mirrorSocketsStarted) return;
+  mirrorUdp.begin(MIRROR_UDP_PORT);
+  mirrorTcpServer.begin();
+  mirrorTcpServer.setNoDelay(true);
+  mirrorSocketsStarted = true;
+  logWithTime("[MIRROR] UDP 1234 + TCP 1235 started");
+}
+
+void handleMirrorTcp() {
+  if (!mirrorSocketsStarted || WiFi.status() != WL_CONNECTED) return;
+
+  WiFiClient incoming = mirrorTcpServer.available();
+  if (!incoming) return;
+
+  for (uint8_t i = 0; i < MIRROR_TCP_MAX_CLIENTS; i++) {
+    if (!mirrorTcpClients[i] || !mirrorTcpClients[i].connected()) {
+      if (mirrorTcpClients[i]) mirrorTcpClients[i].stop();
+      mirrorTcpClients[i] = incoming;
+      incoming = WiFiClient();
+      logWithTime(String("[MIRROR] TCP client connected slot=") + String(i));
+      break;
+    }
+  }
+
+  if (incoming) {
+    incoming.stop();
+    logWithTime("[MIRROR] TCP client rejected (no free slot)");
+  }
+}
+
+void mirrorTelemetryLine(const String &line) {
+  if (!mirrorSocketsStarted || WiFi.status() != WL_CONNECTED) return;
+
+  mirrorUdp.beginPacket(IPAddress(255, 255, 255, 255), MIRROR_UDP_PORT);
+  mirrorUdp.print(line);
+  mirrorUdp.endPacket();
+
+  for (uint8_t i = 0; i < MIRROR_TCP_MAX_CLIENTS; i++) {
+    if (!mirrorTcpClients[i]) continue;
+    if (!mirrorTcpClients[i].connected()) {
+      mirrorTcpClients[i].stop();
+      continue;
+    }
+    mirrorTcpClients[i].print(line);
+  }
+}
+
+#if HAS_N2K
+void mirrorN2kActisense(const tN2kMsg &msg) {
+  if (!mirrorSocketsStarted || WiFi.status() != WL_CONNECTED) return;
+
+  mirrorActisenseBuffer.reset();
+  msg.SendInActisenseFormat(&mirrorActisenseBuffer);
+  if (mirrorActisenseBuffer.len == 0) return;
+
+  mirrorUdp.beginPacket(IPAddress(255, 255, 255, 255), MIRROR_UDP_PORT);
+  mirrorUdp.write(mirrorActisenseBuffer.data, mirrorActisenseBuffer.len);
+  mirrorUdp.endPacket();
+
+  for (uint8_t i = 0; i < MIRROR_TCP_MAX_CLIENTS; i++) {
+    if (!mirrorTcpClients[i]) continue;
+    if (!mirrorTcpClients[i].connected()) {
+      mirrorTcpClients[i].stop();
+      continue;
+    }
+    mirrorTcpClients[i].write(mirrorActisenseBuffer.data, mirrorActisenseBuffer.len);
+  }
+}
+#endif
+
+void initN2k() {
+#if HAS_N2K
+  NMEA2000.SetN2kCANMsgBufSize(4);
+  NMEA2000.SetN2kCANReceiveFrameBufSize(250);
+  NMEA2000.SetN2kCANSendFrameBufSize(250);
+
+  NMEA2000.SetProductInformation(
+    "1001",
+    100,
+    "ESP32 METEO",
+    FW_VERSION.c_str(),
+    FW_VERSION.c_str()
+  );
+  NMEA2000.SetDeviceInformation(1, 130, 75, 2046);
+  NMEA2000.SetMode(tNMEA2000::N2km_NodeOnly, 22);
+  NMEA2000.EnableForward(false);
+  NMEA2000.Open();
+
+  n2kStarted = true;
+  logWithTime("[N2K] started on ESP32 TWAI RX=16 TX=17");
+#else
+  logWithTime("[N2K] library not available in build");
+#endif
+}
+
+void handleN2k(unsigned long nowMs) {
+#if HAS_N2K
+  if (!n2kStarted) return;
+
+  NMEA2000.ParseMessages();
+
+  if (nowMs - lastN2kPublishMs < n2kPublishIntervalMs) return;
+  lastN2kPublishMs = nowMs;
+
+  tN2kMsg n2kMsg;
+
+  if (!isnan(currentTemp)) {
+    SetN2kPGN130312(n2kMsg, n2kSid++, 0, N2kts_OutsideTemperature, currentTemp + 273.15, N2kDoubleNA);
+    NMEA2000.SendMsg(n2kMsg);
+    mirrorN2kActisense(n2kMsg);
+  }
+
+  if (!isnan(currentHum)) {
+    SetN2kPGN130313(n2kMsg, n2kSid++, 0, N2khs_OutsideHumidity, currentHum, N2kDoubleNA);
+    NMEA2000.SendMsg(n2kMsg);
+    mirrorN2kActisense(n2kMsg);
+  }
+
+  if (!isnan(currentPres)) {
+    SetN2kPGN130314(n2kMsg, n2kSid++, 0, N2kps_Atmospheric, currentPres *10);
+    NMEA2000.SendMsg(n2kMsg);
+    mirrorN2kActisense(n2kMsg);
+  }
+#else
+  (void)nowMs;
+#endif
 }
 
 String normalizeVersion(String v) {
@@ -2107,10 +2302,13 @@ void setup() {
 
   ensureWifi();
   logWithTime("WiFi init done");
+  initMirrorSockets();
   startHttpServerIfNeeded();
   logWithTime("HTTP server started");
 
   if (WiFi.getMode() == WIFI_STA && cfg.mqtt_enabled) ensureMqtt();
+
+  initN2k();
 
   bootMs = millis();
 
@@ -2122,10 +2320,12 @@ void setup() {
 void loop() {
   ensureWifi();
   startHttpServerIfNeeded();
+  handleMirrorTcp();
   handleEncoder();
   handleButton();
    
   unsigned long now = millis();
+  handleN2k(now);
  if (cfg.mqtt_enabled && WiFi.getMode() == WIFI_STA) {
     ensureMqtt();
     mqtt.loop();
